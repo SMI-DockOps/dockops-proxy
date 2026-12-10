@@ -18,6 +18,8 @@ const SHEETS = {
   pipeline: process.env.SHEET_PIPELINE,
   leads:    process.env.SHEET_LEADS,
   clients:  process.env.SHEET_CLIENTS,   // NEW: Clients & Vessels sheet
+  revenue:  process.env.SHEET_REVENUE,   // Vessel Revenue History (accounting, by year)
+  visits:   process.env.SHEET_VISITS,    // Vessel Visit History (past dock schedules)
 };
 
 // ─────────────────────────────────────────────────────────────
@@ -541,7 +543,8 @@ app.get('/api/clients/search', async (req, res) => {
 
 // ── GET /api/clients/:rowId — single record + joined history ─
 // Returns the client record plus all matching rows from
-// Schedule, Leads, and Pipeline, joined by Vessel Name.
+// Schedule, Leads, Pipeline, Revenue History and Visit History,
+// joined by Vessel Name.
 app.get('/api/clients/:rowId', async (req, res) => {
   if (!SHEETS.clients) return res.status(503).json({ error: 'SHEET_CLIENTS not configured' });
   try {
@@ -549,13 +552,16 @@ app.get('/api/clients/:rowId', async (req, res) => {
     const client = rows.find(r => r._rowId === parseInt(req.params.rowId));
     if (!client) return res.status(404).json({ error: 'Client record not found' });
 
-    const vesselName = (client['Vessel Name'] || '').toLowerCase();
+    const vesselName = (client['Vessel Name'] || '').toLowerCase().trim();
+    const sameVessel = r => (r['Vessel'] || r['Vessel Name'] || '').toLowerCase().trim() === vesselName;
 
     // Fetch all related sheets in parallel for performance
-    const [scheduleRows, leadsRows, pipelineRows] = await Promise.all([
+    const [scheduleRows, leadsRows, pipelineRows, revenueRows, visitRows] = await Promise.all([
       SHEETS.schedule ? getRows(SHEETS.schedule) : Promise.resolve([]),
       SHEETS.leads    ? getRows(SHEETS.leads)    : Promise.resolve([]),
       SHEETS.pipeline ? getRows(SHEETS.pipeline) : Promise.resolve([]),
+      SHEETS.revenue  ? getRows(SHEETS.revenue)  : Promise.resolve([]),
+      SHEETS.visits   ? getRows(SHEETS.visits)   : Promise.resolve([]),
     ]);
 
     // Schedule history — sorted most recent first
@@ -595,12 +601,37 @@ app.get('/api/clients/:rowId', async (req, res) => {
         period:  r['Period']    || '',
       }));
 
+    // Revenue history — one entry per year (summed if billed to more than one company)
+    const byYear = {};
+    revenueRows.filter(sameVessel).forEach(r => {
+      const year = parseInt(r['Year']);
+      if (!year) return;
+      if (!byYear[year]) byYear[year] = { year, revenue: 0, ytd: false };
+      byYear[year].revenue += Number(r['Revenue']) || 0;
+      if (r['Is YTD'] === true) byYear[year].ytd = true;
+    });
+    const revenueHistory = Object.values(byYear).sort((a, b) => a.year - b.year);
+
+    // Historical yard visits from the dock schedules — oldest first
+    const yardVisits = visitRows
+      .filter(sameVessel)
+      .map(r => ({
+        arrival:   r['Arrival']    || '',
+        departure: r['Departure']  || '',
+        type:      r['Visit Type'] || '',
+        berth:     r['Berth']      || '',
+      }))
+      .filter(v => v.arrival)
+      .sort((a, b) => new Date(a.arrival) - new Date(b.arrival));
+
     res.json({
       ...client,
       _history: {
         schedule:    scheduleHistory,
         leads:       leadsHistory,
         pipeline:    pipelineHistory,
+        revenue:     revenueHistory,
+        yardVisits:  yardVisits,
         totalVisits: scheduleHistory.length,
         firstVisit:  scheduleHistory.length ? scheduleHistory[scheduleHistory.length - 1].arrival : null,
         lastVisit:   scheduleHistory.length ? scheduleHistory[0].departure : null,
