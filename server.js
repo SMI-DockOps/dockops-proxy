@@ -612,17 +612,42 @@ app.get('/api/clients/:rowId', async (req, res) => {
     });
     const revenueHistory = Object.values(byYear).sort((a, b) => a.year - b.year);
 
-    // Historical yard visits from the dock schedules — oldest first
-    const yardVisits = visitRows
+    // All yard visits: past dock schedules (Visit History sheet) + DockOps Schedule sheet.
+    // The same stay can be in both; those are merged into one visit.
+    const dayMs  = 864e5;
+    const toTime = d => { const t = new Date(d).getTime(); return isNaN(t) ? null : t; };
+    const allVisits = visitRows
       .filter(sameVessel)
       .map(r => ({
         arrival:   r['Arrival']    || '',
-        departure: r['Departure']  || '',
+        departure: r['Departure']  || r['Arrival'] || '',
         type:      r['Visit Type'] || '',
         berth:     r['Berth']      || '',
+        yard:      /SMI-B/.test(r['Source'] || '') ? 'Ballard' : '',
+        quoted:    '',
       }))
-      .filter(v => v.arrival)
-      .sort((a, b) => new Date(a.arrival) - new Date(b.arrival));
+      .filter(v => toTime(v.arrival));
+    scheduleHistory.forEach(sv => {
+      const a = toTime(sv.arrival);
+      if (!a) return;
+      const d = toTime(sv.departure) || a;
+      const match = allVisits.find(v => {
+        const va = toTime(v.arrival), vd = toTime(v.departure) || va;
+        return a <= vd + 7 * dayMs && d >= va - 7 * dayMs;   // overlapping or within a week
+      });
+      const isDD = /^dd|dry ?dock/i.test(sv.berth || '');
+      if (match) {
+        match.yard   = sv.yard  || match.yard;
+        match.berth  = sv.berth || match.berth;
+        match.quoted = sv.quoted;
+        if (isDD) match.type = 'Dry dock';
+      } else {
+        allVisits.push({ arrival: sv.arrival, departure: sv.departure || sv.arrival,
+                         type: isDD ? 'Dry dock' : 'Pierside', berth: sv.berth, yard: sv.yard, quoted: sv.quoted });
+      }
+    });
+    allVisits.sort((a, b) => toTime(a.arrival) - toTime(b.arrival));
+    const pastVisits = allVisits.filter(v => toTime(v.arrival) <= Date.now());
 
     res.json({
       ...client,
@@ -631,10 +656,10 @@ app.get('/api/clients/:rowId', async (req, res) => {
         leads:       leadsHistory,
         pipeline:    pipelineHistory,
         revenue:     revenueHistory,
-        yardVisits:  yardVisits,
-        totalVisits: scheduleHistory.length,
-        firstVisit:  scheduleHistory.length ? scheduleHistory[scheduleHistory.length - 1].arrival : null,
-        lastVisit:   scheduleHistory.length ? scheduleHistory[0].departure : null,
+        yardVisits:  allVisits,                       // oldest first, includes booked future visits
+        totalVisits: pastVisits.length,               // visits that have started (not future bookings)
+        firstVisit:  pastVisits.length ? pastVisits[0].arrival : null,
+        lastVisit:   pastVisits.length ? pastVisits[pastVisits.length - 1].departure : null,
       },
     });
   } catch (err) {
