@@ -1394,7 +1394,7 @@ function ClientProfile({client, onBack, onEdit}) {
           </div>
           <div style={{display:'flex',gap:'20px',textAlign:'center',flexShrink:0}}>
             {ins.life!==0&&<div><div style={{fontFamily:"'Barlow Condensed',sans-serif",fontSize:'26px',fontWeight:700,color:'#5fd69a'}}>{money(ins.life)}</div><div style={{fontSize:'10px',color:'#475569',marginTop:'2px'}}>Lifetime Revenue</div></div>}
-            {ins.hasCycle&&<div><div style={{fontFamily:"'Barlow Condensed',sans-serif",fontSize:'26px',fontWeight:700,color:'#06b6d4'}}>{ins.callNow?'Now':monYr(ins.callBy)}</div><div style={{fontSize:'10px',color:'#475569',marginTop:'2px'}}>Next Call</div></div>}
+            {ins.hasCycle&&<div><div style={{fontFamily:"'Barlow Condensed',sans-serif",fontSize:'26px',fontWeight:700,color:'#f0b44c'}}>{ins.callNow?'Now':monYr(ins.callBy)}</div><div style={{fontSize:'10px',color:'#475569',marginTop:'2px'}}>Next Call</div></div>}
             {(ins.life!==0||ins.hasCycle)&&<div style={{width:'1px',alignSelf:'stretch',background:'rgba(255,255,255,0.08)'}}/>}
             <div><div style={{fontFamily:"'Barlow Condensed',sans-serif",fontSize:'26px',fontWeight:700,color:'#e2e8f0'}}>{h.totalVisits||0}</div><div style={{fontSize:'10px',color:'#475569',marginTop:'2px'}}>Total Visits</div></div>
             {h.firstVisit&&<div><div style={{fontSize:'12px',fontWeight:600,color:'#64748b'}}>{fmt(h.firstVisit)}</div><div style={{fontSize:'10px',color:'#475569',marginTop:'2px'}}>First Visit</div></div>}
