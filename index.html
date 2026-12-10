@@ -1236,11 +1236,135 @@ function ClientForm({initial, onSave, onCancel}) {
 }
 
 // ─────────────────────────────────────────────────────────────
+// VESSEL REVENUE HISTORY + NEXT CALL
+// Uses _history.revenue (accounting, by year) and
+// _history.yardVisits (past dock schedules) from /api/clients/:rowId
+// ─────────────────────────────────────────────────────────────
+const MAJOR_JOB = 50000;           // a year with this much spend counts as a "major job"
+const CG_CYCLE_MONTHS = 30;        // Coast Guard ~2.5-yr default when only one dry dock is on record
+const MON3 = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const pDate  = s => { if(!s) return null; const [y,m,d]=String(s).slice(0,10).split('-').map(Number); return y?new Date(y,(m||1)-1,d||1):null; };
+const addMo  = (d,m) => { const r=new Date(d); r.setDate(r.getDate()+Math.round(m*30.44)); return r; };
+const moBtw  = (a,b) => (b-a)/864e5/30.44;
+const monYr  = d => d ? `${MON3[d.getMonth()]} ${d.getFullYear()}` : '—';
+const monDay = d => d ? `${MON3[d.getMonth()]} ${d.getDate()}` : '';
+const money  = v => { const a=Math.abs(v); return (v<0?'−':'')+'$'+(a>=1e6?(a/1e6).toFixed(2)+'M':a>=1e3?Math.round(a/1e3)+'K':Math.round(a)); };
+
+function vesselInsights(h) {
+  const today = new Date();
+  const rev = (h && h.revenue) || [];
+  const visits = ((h && h.yardVisits) || []).map(v=>({a:pDate(v.arrival),b:pDate(v.departure)||pDate(v.arrival),type:v.type,berth:v.berth})).filter(v=>v.a);
+  const life = rev.reduce((s,r)=>s+(Number(r.revenue)||0),0);
+  const maj  = rev.map(r=>Math.max(0,Number(r.revenue)||0)).filter(x=>x>=MAJOR_JOB).sort((a,b)=>a-b);
+  const typical = maj.length ? (maj.length%2 ? maj[(maj.length-1)/2] : (maj[maj.length/2-1]+maj[maj.length/2])/2) : 0;
+  let lastSpend = null;
+  for (let i=rev.length-1;i>=0;i--) if ((Number(rev[i].revenue)||0)>0) { lastSpend = rev[i]; break; }
+
+  const dd = visits.filter(v=>v.type==='Dry dock');
+  if (!dd.length) return { life, typical, majorYears:maj.length, lastSpend, visits, hasCycle:false };
+  const gaps = [];
+  for (let i=1;i<dd.length;i++){ const g=moBtw(dd[i-1].a,dd[i].a); if(g>=9) gaps.push(g); }
+  const cycle = gaps.length ? gaps.reduce((s,g)=>s+g,0)/gaps.length : CG_CYCLE_MONTHS;
+  const lastDD = dd[dd.length-1];
+  const nextDD = addMo(lastDD.a, cycle);
+  // Mid-cycle work: repeat the gap from a past dry dock to the offsite/pierside job that followed it
+  const offs = [];
+  visits.forEach(v=>{ if(v.type==='Dry dock') return; const p=dd.filter(d=>d.b<=v.a).pop(); if(p) offs.push(moBtw(p.b,v.a)); });
+  let mid = null;
+  if (offs.length) { const at=addMo(lastDD.b, offs.reduce((s,g)=>s+g,0)/offs.length); if (at<nextDD && moBtw(today,at)>-2) mid=at; }
+  const nextJob = mid || nextDD;
+  const callBy  = addMo(nextJob, -3);
+  const status  = today>addMo(nextDD,3) ? ['Overdue','#f87171','rgba(248,113,113,0.12)']
+                : today>=addMo(nextDD,-6) ? ['Due','#f0b44c','rgba(240,180,76,0.12)']
+                : ['On cycle','#5fd69a','rgba(95,214,154,0.12)'];
+  return { life, typical, majorYears:maj.length, lastSpend, visits, hasCycle:true, lastDD, nextDD, mid, nextJob, callBy, callNow: callBy<=today, status };
+}
+
+function VesselRevenueCard({h}) {
+  const rev = (h && h.revenue) || [];
+  const ins = vesselInsights(h);
+  if (!rev.length && !ins.visits.length) return null;
+
+  const thisYear = new Date().getFullYear();
+  const firstYear = Math.min(2021, ...rev.map(r=>r.year));
+  const years = []; for (let y=firstYear; y<=thisYear; y++) years.push(y);
+  const byYear = {}; rev.forEach(r=>{ byYear[r.year]=r; });
+  const vals = years.map(y=>Number(byYear[y]?.revenue)||0);
+  const max = Math.max(...vals.map(v=>Math.max(0,v)), 1) * 1.08;
+  const CH = 200;   // chart height (px) for bars
+
+  const tile = (value, label, extra) => (
+    <div style={{background:'#091220',border:'1px solid rgba(255,255,255,0.07)',borderRadius:'6px',padding:'10px 12px',...(extra||{})}}>
+      <div style={{fontFamily:"'Barlow Condensed',sans-serif",fontSize:'24px',fontWeight:700,lineHeight:1.1,whiteSpace:'nowrap',color:(extra&&extra.valueColor)||'#e2e8f0'}}>{value}</div>
+      <div style={{fontSize:'11px',color:'#64748b',marginTop:'2px'}}>{label}</div>
+    </div>
+  );
+  const chip = s => <span style={{display:'inline-block',fontSize:'11px',fontWeight:600,padding:'1px 7px',borderRadius:'10px',marginLeft:'6px',verticalAlign:'4px',background:s[2],color:s[1],fontFamily:'inherit'}}>{s[0]}</span>;
+
+  return (
+    <div style={{background:'#0a1828',border:'1px solid rgba(6,182,212,0.25)',borderRadius:'8px',padding:'14px 16px',marginBottom:'20px'}}>
+      <div style={{fontSize:'10px',fontWeight:700,color:'#334155',letterSpacing:'0.1em',marginBottom:'12px'}}>REVENUE HISTORY</div>
+
+      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))',gap:'10px',marginBottom:'18px'}}>
+        {tile(money(ins.life), `Lifetime, ${firstYear}–${thisYear}`, {valueColor:'#5fd69a'})}
+        {tile(ins.typical?money(ins.typical):'—', ins.typical?`Typical major job (${ins.majorYears} yr${ins.majorYears>1?'s':''} over $50K)`:'No years over $50K')}
+        {ins.hasCycle ? tile(<span>{monYr(ins.lastDD.a)}{chip(ins.status)}</span>, 'Last dry dock') : tile('—','No dry dock on record')}
+        {tile(ins.hasCycle?(ins.callNow?'Call now':monYr(ins.callBy)):'—',
+              ins.hasCycle?`${ins.mid?'Mid-cycle work':'Next dry dock'} ~${monYr(ins.nextJob)}`:'No cycle to forecast yet',
+              {border:'1px solid rgba(240,180,76,0.35)',background:'rgba(240,180,76,0.06)',valueColor:'#f0b44c'})}
+      </div>
+
+      <div style={{position:'relative',height:`${CH+26}px`,display:'flex',alignItems:'flex-end',gap:'clamp(6px,2.5vw,28px)',padding:'0 4px',borderBottom:'1px solid rgba(255,255,255,0.12)'}}>
+        {vals.map((v,i)=>{
+          const pos = Math.max(0,v), ytd = years[i]===thisYear;
+          const label = v<0 ? 'Credit' : pos>0 ? money(pos) : '—';
+          return (
+            <div key={years[i]} title={`${years[i]}${ytd?' (YTD)':''}: $${v.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`}
+                 style={{flex:1,height:'100%',display:'flex',flexDirection:'column',justifyContent:'flex-end',alignItems:'center'}}>
+              <div style={{fontSize:'12px',fontWeight:600,whiteSpace:'nowrap',marginBottom:'4px',color:pos>0?'#e2e8f0':'#475569'}}>{label}</div>
+              <div style={{width:'100%',maxWidth:'64px',height:pos>0?`${pos/max*CH}px`:'2px',borderRadius:pos>0?'4px 4px 0 0':0,
+                           background:pos>0?(ytd?'repeating-linear-gradient(135deg,#1fb8d6 0 6px,#127f96 6px 12px)':'linear-gradient(180deg,#36cfe9,#1795b0)'):'rgba(255,255,255,0.12)'}}/>
+            </div>
+          );
+        })}
+        {ins.typical>0 && (
+          <div style={{position:'absolute',left:0,right:0,bottom:`${ins.typical/max*CH}px`,borderTop:'1px dashed #f0b44c',pointerEvents:'none'}}>
+            <span style={{position:'absolute',right:0,top:'-17px',fontSize:'11px',color:'#f0b44c',background:'#0a1828',padding:'0 4px',whiteSpace:'nowrap'}}>Typical major job {money(ins.typical)}</span>
+          </div>
+        )}
+      </div>
+
+      <div style={{display:'flex',gap:'clamp(6px,2.5vw,28px)',padding:'6px 4px 0'}}>
+        {years.map(y=>(
+          <div key={y} style={{flex:1,textAlign:'center',fontSize:'12px',fontWeight:600,color:'#64748b',whiteSpace:'nowrap'}}>{y===thisYear?`${y} YTD`:y}</div>
+        ))}
+      </div>
+      <div style={{display:'flex',gap:'clamp(6px,2.5vw,28px)',padding:'4px 4px 0'}}>
+        {years.map(y=>{
+          const js = ins.visits.filter(v=>v.a.getFullYear()===y);
+          return (
+            <div key={y} style={{flex:1,textAlign:'center',fontSize:'11px',lineHeight:1.35,color:'#94a3b8'}}>
+              {js.length ? js.map((v,k)=>(
+                <div key={k} style={{marginBottom:'3px'}}>
+                  <div style={{color:v.type==='Dry dock'?'#06b6d4':'#f0b44c',fontWeight:600}}>{v.type}</div>
+                  <div>{monDay(v.a)}–{monDay(v.b)}</div>
+                </div>
+              )) : <span style={{color:'#334155'}}>No visit</span>}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────
 // CLIENT PROFILE
 // ─────────────────────────────────────────────────────────────
 function ClientProfile({client, onBack, onEdit}) {
   const c = client;
   const h = c._history || {};
+  const ins = vesselInsights(h);
   const [histTab, setHistTab] = useState('visits');
   const K = {fontSize:'11px',color:'#475569',marginBottom:'2px'};
   const V = {fontSize:'13px',color:'#94a3b8'};
@@ -1267,6 +1391,9 @@ function ClientProfile({client, onBack, onEdit}) {
             </div>
           </div>
           <div style={{display:'flex',gap:'20px',textAlign:'center',flexShrink:0}}>
+            {ins.life!==0&&<div><div style={{fontFamily:"'Barlow Condensed',sans-serif",fontSize:'26px',fontWeight:700,color:'#5fd69a'}}>{money(ins.life)}</div><div style={{fontSize:'10px',color:'#475569',marginTop:'2px'}}>Lifetime Revenue</div></div>}
+            {ins.hasCycle&&<div><div style={{fontFamily:"'Barlow Condensed',sans-serif",fontSize:'26px',fontWeight:700,color:'#06b6d4'}}>{ins.callNow?'Now':monYr(ins.callBy)}</div><div style={{fontSize:'10px',color:'#475569',marginTop:'2px'}}>Next Call</div></div>}
+            {(ins.life!==0||ins.hasCycle)&&<div style={{width:'1px',alignSelf:'stretch',background:'rgba(255,255,255,0.08)'}}/>}
             <div><div style={{fontFamily:"'Barlow Condensed',sans-serif",fontSize:'26px',fontWeight:700,color:'#e2e8f0'}}>{h.totalVisits||0}</div><div style={{fontSize:'10px',color:'#475569',marginTop:'2px'}}>Total Visits</div></div>
             {h.firstVisit&&<div><div style={{fontSize:'12px',fontWeight:600,color:'#64748b'}}>{fmtS(h.firstVisit)}</div><div style={{fontSize:'10px',color:'#475569',marginTop:'2px'}}>First Visit</div></div>}
             {h.lastVisit &&<div><div style={{fontSize:'12px',fontWeight:600,color:'#64748b'}}>{fmtS(h.lastVisit)}</div><div style={{fontSize:'10px',color:'#475569',marginTop:'2px'}}>Last Visit</div></div>}
@@ -1301,6 +1428,8 @@ function ClientProfile({client, onBack, onEdit}) {
           <div style={{fontSize:'13px',color:'#94a3b8',lineHeight:'1.65',whiteSpace:'pre-wrap'}}>{c.notes}</div>
         </div>
       )}
+
+      <VesselRevenueCard h={h}/>
 
       <div style={{background:'#0a1828',border:'1px solid rgba(255,255,255,0.06)',borderRadius:'8px',padding:'4px 16px 14px',marginBottom:'20px'}}>
         <ClientAttachments clientRowId={c._rowId} vesselName={c.vesselName}/>
